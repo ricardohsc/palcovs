@@ -47,3 +47,4 @@ scripts/**/*.wav
 scripts/**/*.flac
 scripts/**/*.ogg
 scripts/**/*.m4a
+.vercel

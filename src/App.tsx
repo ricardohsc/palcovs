@@ -238,8 +238,8 @@ export default function App() {
         {seeding ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-zinc-700 border-t-amber-500" />
-            <p className="text-sm font-semibold text-zinc-300">Preparando música demo offline…</p>
-            <p className="text-xs text-zinc-500">Sintetizando 4 stems WAV localmente no navegador</p>
+            <p className="text-sm font-semibold text-zinc-300">Preparando repertório demo offline…</p>
+            <p className="text-xs text-zinc-500">Sintetizando 3 músicas completas de 6 stems WAV no navegador</p>
           </div>
         ) : tab === 'player' ? (
           activeSong ? (

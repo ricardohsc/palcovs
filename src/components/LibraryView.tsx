@@ -1,7 +1,7 @@
 import { useState, type ChangeEvent } from 'react';
 import { downloadBackup, restoreBackup } from '../storage/backup';
 import { deleteSong, type Song } from '../storage/db';
-import { createDemoSong, DEMO_SONG_ID } from '../utils/demoSong';
+import { createDemoRepertoire, DEMO_SONG_IDS } from '../utils/demoSong';
 import { formatBytes } from '../utils/format';
 import { DownloadIcon, EditIcon, MusicIcon, PlayIcon, PlusIcon, TrashIcon, UploadIcon } from './Icons';
 
@@ -20,7 +20,7 @@ export function LibraryView({ songs, activeSongId, onSelectSong, onOpenImporter 
   const [notice, setNotice] = useState<string | null>(null);
   const [restoringDemo, setRestoringDemo] = useState(false);
 
-  const hasDemo = songs.some((s) => s.id === DEMO_SONG_ID);
+  const hasAllDemos = DEMO_SONG_IDS.every((id) => songs.some((s) => s.id === id));
   const filtered = songs.filter((s) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
@@ -36,8 +36,8 @@ export function LibraryView({ songs, activeSongId, onSelectSong, onOpenImporter 
   const handleRestoreDemo = async () => {
     setRestoringDemo(true);
     try {
-      await createDemoSong();
-      setNotice('Música demo "Luz do Palco" recriada com 4 stems WAV.');
+      await createDemoRepertoire();
+      setNotice('Repertório demo restaurado (3 músicas com 6 stems cada).');
     } finally {
       setRestoringDemo(false);
     }
@@ -81,14 +81,14 @@ export function LibraryView({ songs, activeSongId, onSelectSong, onOpenImporter 
             Importar Música
           </button>
 
-          {!hasDemo && (
+          {!hasAllDemos && (
             <button
               type="button"
               disabled={restoringDemo}
               onClick={() => void handleRestoreDemo()}
               className="rounded-lg bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-700 disabled:opacity-50"
             >
-              {restoringDemo ? 'Gerando demo…' : 'Restaurar Demo'}
+              {restoringDemo ? 'Gerando demos…' : 'Restaurar Demos'}
             </button>
           )}
         </div>
