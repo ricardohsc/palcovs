@@ -190,6 +190,19 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
           }));
       }
 
+      let finalLrc = lrc.trim();
+      if (!finalLrc && title.trim()) {
+        try {
+          setSplitProgress({ pct: 5, label: 'Buscando letra sincronizada na internet…' });
+          const found = await searchSyncedLyrics(title.trim(), artist.trim());
+          const best = found[0];
+          if (best?.syncedLyrics) finalLrc = best.syncedLyrics;
+          else if (best?.plainLyrics) finalLrc = best.plainLyrics;
+        } catch {
+          /* segue sem letra se offline */
+        }
+      }
+
       const parsedBpm = Math.max(30, Math.min(300, Math.round(Number(bpm) || 100)));
       const id = await saveSong(
         {
@@ -198,7 +211,7 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
           artist: artist.trim(),
           originalKey,
           bpm: parsedBpm,
-          lrc,
+          lrc: finalLrc,
           chordPro,
           isDemo: editingSong?.isDemo,
           defaultPitch: editingSong?.defaultPitch,

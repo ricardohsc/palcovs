@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { alignChordProToLrc } from '../parsers/align';
 import { lineChords, parseChordPro, textToChordPro, transposeSong, type ChordProLine } from '../parsers/chordpro';
 import { transposeKey } from '../parsers/chords';
 import { findActiveLineIndex, parseLrc } from '../parsers/lrc';
 import { formatTime } from '../utils/format';
+import {
+  plainLyricsToEstimatedLrc,
+  searchSyncedLyrics,
+  type LyricsCandidate,
+} from '../utils/lyricsSearch';
 
 export type ViewMode = 'both' | 'lyrics' | 'chords';
 
@@ -15,11 +20,17 @@ interface TeleprompterProps {
   currentTime: number;
   onSeek: (seconds: number) => void;
   stageMode?: boolean;
+  /** Metadados opcionais para busca rápida de letra diretamente no Teleprompter. */
+  songTitle?: string;
+  songArtist?: string;
+  duration?: number;
+  onSaveLyrics?: (newLrc: string) => Promise<void>;
 }
 
 /**
  * Teleprompter sincronizado: exibe letras (.lrc) e cifras (ChordPro) com transposição
- * em tempo real, rolagem automática centralizada e clique em qualquer verso para buscar.
+ * em tempo real, rolagem automática centralizada, clique em qualquer verso para buscar
+ * e busca direta de letras na internet (LRCLIB) com 1 clique.
  */
 export function Teleprompter({
   lrc,
@@ -29,18 +40,42 @@ export function Teleprompter({
   currentTime,
   onSeek,
   stageMode = false,
+  songTitle = '',
+  songArtist = '',
+  duration = 210,
+  onSaveLyrics,
 }: TeleprompterProps) {
   const [viewMode, setViewMode] = useState<ViewMode>('both');
   const [fontSize, setFontSize] = useState(stageMode ? 26 : 19);
   const [autoFollow, setAutoFollow] = useState(true);
 
+  // Busca rápida de letra direto no Teleprompter
+  const [showSearch, setShowSearch] = useState(false);
+  const [qTitle, setQTitle] = useState(songTitle);
+  const [qArtist, setQArtist] = useState(songArtist);
+  const [searching, setSearching] = useState(false);
+  const [searchMsg, setSearchMsg] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
+
+  useEffect(() => {
+    setQTitle(songTitle);
+    setQArtist(songArtist);
+    setCandidates([]);
+    setSearchMsg(null);
+    setShowSearch(false);
+  }, [songTitle, songArtist]);
+
   const activeRef = useRef<HTMLButtonElement | HTMLDivElement | null>(null);
   const lastScrolledKey = useRef<string>('');
 
-  // Tonalidade já transposta, usada para escolher sustenido (#) ou bemol (b) corretamente.
   const targetKey = useMemo(() => transposeKey(originalKey, pitch), [originalKey, pitch]);
 
-  const lrcDoc = useMemo(() => parseLrc(lrc), [lrc]);
+  // Se o texto colado não tiver timestamps [mm:ss.xx], gera timestamps estimados para rolar na tela.
+  const lrcDoc = useMemo(() => {
+    const parsed = parseLrc(lrc);
+    if (parsed.lines.length > 0 || !lrc.trim()) return parsed;
+    return parseLrc(plainLyricsToEstimatedLrc(lrc, duration || 210));
+  }, [lrc, duration]);
 
   const transposedSong = useMemo(() => {
     if (!chordPro.trim()) return null;
@@ -49,19 +84,16 @@ export function Teleprompter({
     return transposeSong(parsed, pitch, { targetKey });
   }, [chordPro, pitch, targetKey]);
 
-  // Alinha cada linha do ChordPro ao timestamp correspondente no LRC.
   const chordLineTimes = useMemo(() => {
     if (!transposedSong || lrcDoc.lines.length === 0) return [];
     return alignChordProToLrc(transposedSong.lines, lrcDoc.lines);
   }, [transposedSong, lrcDoc.lines]);
 
-  // Índice ativo no modo Só Letra (LRC puro).
   const activeLrcIdx = useMemo(
     () => findActiveLineIndex(lrcDoc.lines, currentTime),
     [lrcDoc.lines, currentTime],
   );
 
-  // Índice ativo no modo Cifra (última linha alinhada cujo tempo <= currentTime).
   const activeChordIdx = useMemo(() => {
     let best = -1;
     for (let i = 0; i < chordLineTimes.length; i++) {
@@ -81,7 +113,6 @@ export function Teleprompter({
   const activeKey =
     effectiveMode === 'lyrics' ? `lrc-${activeLrcIdx}` : `cp-${activeChordIdx}`;
 
-  // Rolagem automática suave centralizando a linha ativa.
   useEffect(() => {
     if (!autoFollow) return;
     const hasActive = effectiveMode === 'lyrics' ? activeLrcIdx >= 0 : activeChordIdx >= 0;
@@ -91,6 +122,42 @@ export function Teleprompter({
   }, [activeKey, autoFollow, effectiveMode, activeLrcIdx, activeChordIdx]);
 
   const hasContent = lrcDoc.lines.length > 0 || Boolean(transposedSong);
+
+  const handleSearchLyrics = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!qTitle.trim() && !qArtist.trim()) return;
+    setSearching(true);
+    setSearchMsg('Pesquisando letra sincronizada na internet…');
+    setCandidates([]);
+    try {
+      const found = await searchSyncedLyrics(qTitle, qArtist);
+      setCandidates(found);
+      if (found.length === 0) {
+        setSearchMsg('Nenhuma letra encontrada. Tente digitar só o nome da música ou do cantor.');
+      } else if (found.length === 1 && onSaveLyrics) {
+        const only = found[0]!;
+        const text = only.syncedLyrics ?? plainLyricsToEstimatedLrc(only.plainLyrics ?? '', duration || 210);
+        await onSaveLyrics(text);
+        setShowSearch(false);
+        setSearchMsg(null);
+      } else {
+        setSearchMsg(`Encontradas ${found.length} versões — clique em uma para aplicar:`);
+      }
+    } catch {
+      setSearchMsg('Erro ao pesquisar letra (verifique sua conexão com a internet).');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const applyCandidate = async (cand: LyricsCandidate) => {
+    if (!onSaveLyrics) return;
+    const text = cand.syncedLyrics ?? plainLyricsToEstimatedLrc(cand.plainLyrics ?? '', duration || 210);
+    await onSaveLyrics(text);
+    setShowSearch(false);
+    setCandidates([]);
+    setSearchMsg(null);
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -126,6 +193,16 @@ export function Teleprompter({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {onSaveLyrics && !stageMode && (
+            <button
+              type="button"
+              onClick={() => setShowSearch((v) => !v)}
+              className="rounded-md bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/25"
+            >
+              {showSearch ? 'Fechar busca' : 'Buscar Letra'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setAutoFollow((v) => !v)}
@@ -161,14 +238,110 @@ export function Teleprompter({
         </div>
       </div>
 
+      {/* Painel expansível de busca de letra */}
+      {showSearch && onSaveLyrics && (
+        <form
+          onSubmit={(e) => void handleSearchLyrics(e)}
+          className="space-y-2 border-b border-zinc-800 bg-zinc-900/90 p-3"
+        >
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={qTitle}
+              onChange={(e) => setQTitle(e.target.value)}
+              placeholder="Nome da música (ex.: Detalhes)"
+              className="min-w-[140px] flex-1 rounded-lg bg-zinc-950 px-3 py-1.5 text-xs text-white ring-1 ring-zinc-800 focus:ring-emerald-500 focus:outline-none"
+            />
+            <input
+              type="text"
+              value={qArtist}
+              onChange={(e) => setQArtist(e.target.value)}
+              placeholder="Cantor / Banda (ex.: Roberto Carlos)"
+              className="min-w-[140px] flex-1 rounded-lg bg-zinc-950 px-3 py-1.5 text-xs text-white ring-1 ring-zinc-800 focus:ring-emerald-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={searching}
+              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+            >
+              {searching ? 'Buscando…' : 'Pesquisar'}
+            </button>
+          </div>
+          {searchMsg && <p className="text-xs text-emerald-300">{searchMsg}</p>}
+          {candidates.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {candidates.map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  onClick={() => void applyCandidate(cand)}
+                  className="rounded-lg bg-zinc-950 px-2.5 py-1.5 text-left text-xs text-zinc-200 ring-1 ring-zinc-700 hover:bg-zinc-800 hover:ring-emerald-400"
+                >
+                  <strong>{cand.trackName}</strong> · {cand.artistName} ({formatTime(cand.duration)})
+                  {cand.syncedLyrics ? ' · Sincronizada ✓' : ' · Texto'}
+                </button>
+              ))}
+            </div>
+          )}
+        </form>
+      )}
+
       {/* Área rolável */}
       <div className={`min-h-0 flex-1 overflow-y-auto ${stageMode ? 'px-5 py-8' : 'px-4 py-6'}`}>
         {!hasContent ? (
-          <div className="flex h-full flex-col items-center justify-center text-center text-zinc-500">
-            <p className="text-base font-medium text-zinc-300">Sem letra ou cifra cadastrada</p>
-            <p className="mt-1 max-w-sm text-sm">
-              Edite esta música na Biblioteca para colar uma letra <code className="text-zinc-300">.lrc</code> ou cifra ChordPro.
+          <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center text-center">
+            <p className="text-base font-bold text-white">Esta música ainda está sem letra</p>
+            <p className="mt-1 text-xs text-zinc-400">
+              Pesquise a letra sincronizada na internet agora mesmo para cantar acompanhando os instrumentos:
             </p>
+            {onSaveLyrics && (
+              <form
+                onSubmit={(e) => void handleSearchLyrics(e)}
+                className="mt-4 w-full space-y-2 rounded-xl bg-zinc-900 p-3.5 text-left ring-1 ring-zinc-800"
+              >
+                <input
+                  type="text"
+                  value={qTitle}
+                  onChange={(e) => setQTitle(e.target.value)}
+                  placeholder="Nome da música (ex.: Depois do Prazer)"
+                  className="w-full rounded-lg bg-zinc-950 px-3 py-2 text-sm text-white ring-1 ring-zinc-800 focus:ring-emerald-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={qArtist}
+                  onChange={(e) => setQArtist(e.target.value)}
+                  placeholder="Cantor / Banda (ex.: Só Pra Contrariar)"
+                  className="w-full rounded-lg bg-zinc-950 px-3 py-2 text-sm text-white ring-1 ring-zinc-800 focus:ring-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={searching}
+                  className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-extrabold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {searching ? 'Pesquisando na internet…' : 'Buscar Letra Sincronizada Agora'}
+                </button>
+
+                {searchMsg && <p className="pt-1 text-xs text-emerald-300">{searchMsg}</p>}
+                {candidates.length > 0 && (
+                  <div className="flex flex-col gap-1.5 pt-1">
+                    {candidates.map((cand) => (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        onClick={() => void applyCandidate(cand)}
+                        className="rounded-lg bg-zinc-950 px-3 py-2 text-left text-xs text-zinc-200 ring-1 ring-zinc-700 hover:bg-zinc-800 hover:ring-emerald-400"
+                      >
+                        <div className="font-bold text-white">{cand.trackName}</div>
+                        <div className="text-zinc-400">
+                          {cand.artistName} · {formatTime(cand.duration)}{' '}
+                          {cand.syncedLyrics ? '· Sincronizada ✓' : '· Letra simples'}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </form>
+            )}
           </div>
         ) : effectiveMode === 'lyrics' ? (
           <div className="mx-auto flex max-w-3xl flex-col gap-3 pb-28">
@@ -288,7 +461,6 @@ function ChordProRow({
     );
   }
 
-  // Modo Letra + Cifra: cada acorde fica alinhado exatamente acima da sílaba inicial do segmento.
   const chordSize = Math.max(13, Math.round(fontSize * 0.82));
   const rowContent = (
     <div className="flex flex-wrap items-end leading-snug">

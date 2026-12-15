@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { engine, installAudioUnlock } from './audio/engine';
+import { karaokeScorer, type KaraokeSummary } from './audio/karaokeScorer';
 import { ListMusicIcon, MaximizeIcon, MusicIcon, SlidersIcon, WifiOffIcon } from './components/Icons';
 import { ImporterModal } from './components/ImporterModal';
+import { KaraokeScoreModal } from './components/KaraokeScoreModal';
 import { LibraryView } from './components/LibraryView';
 import { Mixer } from './components/Mixer';
 import { SetlistView } from './components/SetlistView';
 import { StageMode } from './components/StageMode';
 import { Teleprompter } from './components/Teleprompter';
-import { useAudioEngine, usePlaybackTime } from './components/useAudioEngine';
+import { useAudioEngine, useKaraokeScorer, usePlaybackTime } from './components/useAudioEngine';
 import {
   db,
   loadStemBlobs,
@@ -31,10 +33,12 @@ export default function App() {
   const [importerOpen, setImporterOpen] = useState(false);
   const [editingSong, setEditingSong] = useState<Song | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
+  const [scoreSummary, setScoreSummary] = useState<KaraokeSummary | null>(null);
   const [offline, setOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false));
   const [seeding, setSeeding] = useState(true);
 
   const engineState = useAudioEngine();
+  const karaokeState = useKaraokeScorer();
   const currentTime = usePlaybackTime(engineState.playing, engineState.songId);
 
   const songs = useLiveQuery(() => db.songs.orderBy('updatedAt').reverse().toArray(), [], []);
@@ -52,9 +56,18 @@ export default function App() {
     const onOffline = () => setOffline(true);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+
+    // Quando a música termina, exibe automaticamente o placar final se o modo "Cantar com Nota" estiver ativo.
+    const unsubEnded = engine.onEnded(() => {
+      if (karaokeScorer.getState().active) {
+        setScoreSummary(karaokeScorer.buildSummary());
+      }
+    });
+
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      unsubEnded();
     };
   }, []);
 
@@ -82,6 +95,8 @@ export default function App() {
   const loadSongIntoEngine = useCallback(async (song: Song, force = false) => {
     if (!force && loadedSongRef.current === song.id && engine.getState().status !== 'idle') return;
     loadedSongRef.current = song.id;
+    karaokeScorer.resetSession();
+    setScoreSummary(null);
     const blobs = await loadStemBlobs(song);
     if (blobs.length === 0) return;
     await engine.load(
@@ -99,6 +114,14 @@ export default function App() {
       },
     );
   }, []);
+
+  const handleSaveLyrics = useCallback(
+    async (newLrc: string) => {
+      if (!activeSong) return;
+      await updateSong(activeSong.id, { lrc: newLrc });
+    },
+    [activeSong],
+  );
 
   // Carrega automaticamente a primeira música disponível (ex.: Demo no primeiro acesso).
   useEffect(() => {
@@ -250,11 +273,16 @@ export default function App() {
                 <Mixer
                   song={activeSong}
                   state={engineState}
+                  karaoke={karaokeState}
                   currentTime={currentTime}
                   countInEnabled={countInEnabled}
                   onToggleCountIn={() => setCountInEnabled((v) => !v)}
                   onOpenStageMode={() => setStageMode(true)}
                   onSaveDefaults={() => void handleSaveDefaults()}
+                  onShowScore={() => {
+                    engine.pause();
+                    setScoreSummary(karaokeScorer.buildSummary());
+                  }}
                   savedFlash={savedFlash}
                 />
               </section>
@@ -268,6 +296,10 @@ export default function App() {
                   pitch={engineState.pitch}
                   currentTime={currentTime}
                   onSeek={(t) => engine.seek(t)}
+                  songTitle={activeSong.title}
+                  songArtist={activeSong.artist}
+                  duration={engineState.duration}
+                  onSaveLyrics={handleSaveLyrics}
                 />
               </section>
             </div>
@@ -330,6 +362,7 @@ export default function App() {
         <StageMode
           song={activeSong}
           state={engineState}
+          karaoke={karaokeState}
           currentTime={currentTime}
           countInEnabled={countInEnabled}
           onToggleCountIn={() => setCountInEnabled((v) => !v)}
@@ -341,6 +374,22 @@ export default function App() {
           onPrev={() => navigateQueue(-1)}
           onNext={() => navigateQueue(1)}
           onExit={() => setStageMode(false)}
+          onSaveLyrics={handleSaveLyrics}
+        />
+      )}
+
+      {/* Placar final de karaokê */}
+      {scoreSummary && activeSong && (
+        <KaraokeScoreModal
+          songTitle={activeSong.title}
+          summary={scoreSummary}
+          onSingAgain={() => {
+            setScoreSummary(null);
+            karaokeScorer.resetSession();
+            engine.seek(0);
+            void engine.play();
+          }}
+          onClose={() => setScoreSummary(null)}
         />
       )}
 

@@ -1,10 +1,16 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { engine, type EngineState } from '../audio/engine';
+import { karaokeScorer, type KaraokeState } from '../audio/karaokeScorer';
 import { wakeLock } from '../utils/platform';
 
 /** Inscreve o componente no estado do AudioEngine (React 19 external store). */
 export function useAudioEngine(): EngineState {
   return useSyncExternalStore(engine.subscribe, engine.getState, engine.getState);
+}
+
+/** Inscreve o componente no avaliador de canto (Modo Karaokê com Nota). */
+export function useKaraokeScorer(): KaraokeState {
+  return useSyncExternalStore(karaokeScorer.subscribe, karaokeScorer.getState, karaokeScorer.getState);
 }
 
 /**

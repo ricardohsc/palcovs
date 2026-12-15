@@ -14,12 +14,14 @@ import {
   SkipForwardIcon,
   SunIcon,
 } from './Icons';
+import { karaokeScorer, type KaraokeState } from '../audio/karaokeScorer';
 import { Teleprompter } from './Teleprompter';
 import { useWakeLock } from './useAudioEngine';
 
 interface StageModeProps {
   song: Song;
   state: EngineState;
+  karaoke: KaraokeState;
   currentTime: number;
   countInEnabled: boolean;
   onToggleCountIn: () => void;
@@ -31,6 +33,7 @@ interface StageModeProps {
   onPrev: () => void;
   onNext: () => void;
   onExit: () => void;
+  onSaveLyrics: (newLrc: string) => Promise<void>;
 }
 
 /**
@@ -43,6 +46,7 @@ interface StageModeProps {
 export function StageMode({
   song,
   state,
+  karaoke,
   currentTime,
   countInEnabled,
   onToggleCountIn,
@@ -54,6 +58,7 @@ export function StageMode({
   onPrev,
   onNext,
   onExit,
+  onSaveLyrics,
 }: StageModeProps) {
   const wakeActive = useWakeLock(true);
   const ready = state.status === 'ready';
@@ -135,6 +140,26 @@ export function StageMode({
             <span>{wakeActive ? 'Tela Ativa' : 'Wake Lock off'}</span>
           </div>
 
+          {/* Botão Nota (Mic) no Modo Palco */}
+          <button
+            type="button"
+            onClick={() => (karaoke.active ? karaokeScorer.stop() : void karaokeScorer.start())}
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold ring-1 transition ${
+              karaoke.active
+                ? 'bg-emerald-500/20 text-emerald-300 ring-emerald-500/50'
+                : 'bg-zinc-900 text-zinc-400 ring-zinc-700'
+            }`}
+          >
+            <MicIcon size={14} />
+            <span>
+              {karaoke.active
+                ? karaoke.comparedFrames > 0
+                  ? `Nota ${karaoke.liveScore}`
+                  : 'Mic ON'
+                : 'Nota'}
+            </span>
+          </button>
+
           {/* Count-in toggle */}
           <button
             type="button"
@@ -169,6 +194,10 @@ export function StageMode({
           currentTime={currentTime}
           onSeek={(t) => engine.seek(t)}
           stageMode
+          songTitle={song.title}
+          songArtist={song.artist}
+          duration={state.duration}
+          onSaveLyrics={onSaveLyrics}
         />
 
         {/* Overlay visual de contagem (Count-in 1 - 2 - 3 - 4) */}

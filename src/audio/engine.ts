@@ -13,6 +13,7 @@
  */
 import workletUrl from './worklet/multitrack-processor.ts?worker&url';
 import { PROCESSOR_NAME, type FromWorkletMessage, type ToWorkletMessage } from './protocol';
+import { CONTOUR_FPS, extractVocalContour } from './pitchDetect';
 import type { StemRole } from './roles';
 import { clamp } from '../utils/format';
 
@@ -99,6 +100,8 @@ export class AudioEngine {
   private countInTimers: number[] = [];
   private countInOscillators: OscillatorNode[] = [];
   private unlocked = false;
+  /** Contorno de referência da Voz Guia (nota MIDI a 10 fps) para nota de afinação no karaokê. */
+  private guideContour: Float32Array | null = null;
 
   // ------------------------------------------------------------------ estado
   getState = (): EngineState => this.state;
@@ -289,6 +292,13 @@ export class AudioEngine {
         return g;
       });
       this.analysers.length = stems.length;
+
+      // Extrai o contorno melódico da Voz Guia antes de transferir os buffers (mesmo se estiver mutada!)
+      const voiceIdx = sources.findIndex((s) => s.role === 'voz');
+      this.guideContour =
+        voiceIdx >= 0 && stems[voiceIdx]?.[0]
+          ? extractVocalContour(stems[voiceIdx]![0]!, ctx.sampleRate)
+          : null;
 
       // 5) Transfere os buffers (zero cópia) para a thread de áudio.
       const transfer: ArrayBuffer[] = [mix.buffer];
@@ -542,11 +552,24 @@ export class AudioEngine {
     return Math.sqrt(sum / this.analyserBuf.length);
   }
 
+  /**
+   * Nota MIDI esperada da Voz Guia no instante `seconds`, já ajustada pela transposição atual (`pitch`).
+   * Retorna null se não houver faixa de voz ou se for um trecho instrumental/silêncio.
+   */
+  getGuideMidiAt(seconds: number): number | null {
+    if (!this.guideContour || seconds < 0) return null;
+    const idx = Math.floor(seconds * CONTOUR_FPS);
+    const base = this.guideContour[idx];
+    if (base === undefined || Number.isNaN(base)) return null;
+    return base + this.state.pitch;
+  }
+
   /** Descarrega a música atual. */
   unload(): void {
     this.loadToken++;
     this.cancelCountIn();
     this.disposeNode();
+    this.guideContour = null;
     this.setState({ ...INITIAL_STATE, contextState: this.ctx?.state ?? 'none', masterVolume: this.state.masterVolume });
   }
 }

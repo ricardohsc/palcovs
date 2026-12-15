@@ -9,20 +9,23 @@ import {
   type ChannelState,
   type EngineState,
 } from '../audio/engine';
+import { karaokeScorer, type KaraokeState } from '../audio/karaokeScorer';
 import { roleInfo } from '../audio/roles';
 import { transposeKey } from '../parsers/chords';
 import type { Song } from '../storage/db';
 import { formatSemitones, formatTempo, formatTime } from '../utils/format';
-import { MaximizeIcon, PauseIcon, PlayIcon, RotateCcwIcon, VolumeIcon } from './Icons';
+import { MaximizeIcon, MicIcon, PauseIcon, PlayIcon, RotateCcwIcon, VolumeIcon } from './Icons';
 
 interface MixerProps {
   song: Song;
   state: EngineState;
+  karaoke: KaraokeState;
   currentTime: number;
   countInEnabled: boolean;
   onToggleCountIn: () => void;
   onOpenStageMode: () => void;
   onSaveDefaults: () => void;
+  onShowScore: () => void;
   savedFlash: boolean;
 }
 
@@ -32,11 +35,13 @@ interface MixerProps {
 export function Mixer({
   song,
   state,
+  karaoke,
   currentTime,
   countInEnabled,
   onToggleCountIn,
   onOpenStageMode,
   onSaveDefaults,
+  onShowScore,
   savedFlash,
 }: MixerProps) {
   const anySolo = state.channels.some((c) => c.solo);
@@ -162,6 +167,79 @@ export function Mixer({
             {savedFlash ? 'Tom/Velocidade salvos ✓' : 'Salvar ajuste na música'}
           </button>
         </div>
+      </div>
+
+      {/* Modo Karaokê com Nota (Microfone) */}
+      <div className="rounded-xl bg-zinc-900 p-3 ring-1 ring-zinc-800">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => (karaoke.active ? karaokeScorer.stop() : void karaokeScorer.start())}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold ring-1 transition ${
+                karaoke.active
+                  ? 'bg-emerald-500/20 text-emerald-300 ring-emerald-500/50'
+                  : 'bg-zinc-950 text-zinc-300 ring-zinc-700 hover:text-white'
+              }`}
+            >
+              <MicIcon size={14} />
+              {karaoke.active ? 'Nota ao Vivo: ON' : 'Cantar com Nota (Mic)'}
+            </button>
+            {karaoke.active && karaoke.comparedFrames > 0 && (
+              <span className="tabular-nums text-xs font-extrabold text-amber-400">
+                Nota: {karaoke.liveScore}/100
+              </span>
+            )}
+          </div>
+
+          {karaoke.active && (
+            <button
+              type="button"
+              onClick={onShowScore}
+              className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-300 ring-1 ring-amber-500/40 hover:bg-amber-500/30"
+            >
+              Ver Nota Final
+            </button>
+          )}
+        </div>
+
+        {karaoke.error && (
+          <p className="mt-2 text-xs text-rose-300">{karaoke.error}</p>
+        )}
+
+        {karaoke.active && (
+          <div className="mt-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-zinc-400">Baixo</span>
+              <span
+                className={`font-bold ${
+                  karaoke.feedback === 'Perfeito!'
+                    ? 'text-emerald-400'
+                    : karaoke.feedback === 'Ótimo!'
+                      ? 'text-amber-300'
+                      : karaoke.feedback === 'Fora do tom'
+                        ? 'text-rose-400'
+                        : 'text-zinc-400'
+                }`}
+              >
+                {karaoke.feedback}
+              </span>
+              <span className="text-zinc-400">Alto</span>
+            </div>
+            {/* Afinador visual (−6 a +6 semitons; centro = afinado) */}
+            <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-zinc-950 ring-1 ring-zinc-800">
+              <div className="absolute top-0 bottom-0 left-1/2 w-0.5 -translate-x-1/2 bg-emerald-500/60" />
+              {karaoke.pitchOffset !== null && (
+                <div
+                  className="absolute top-0.5 h-1.5 w-3 -translate-x-1/2 rounded-full bg-amber-400 transition-all duration-75"
+                  style={{
+                    left: `${Math.max(5, Math.min(95, 50 + (karaoke.pitchOffset / 6) * 45))}%`,
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Tom e Velocidade independentes */}
