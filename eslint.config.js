@@ -29,7 +29,7 @@ export default tseslint.config(
     languageOptions: { globals: { ...globals.audioWorklet } },
   },
   {
-    files: ['vite.config.ts', 'eslint.config.js'],
+    files: ['vite.config.ts', 'eslint.config.js', 'api/**/*.ts'],
     languageOptions: { globals: { ...globals.node } },
   },
 );

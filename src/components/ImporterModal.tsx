@@ -1,5 +1,6 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { autoSplitSingleTrack } from '../audio/autoSplit';
+import { checkCloudAiAvailable, CLOUD_MAX_BYTES, separateWithCloudAi } from '../audio/cloudSplit';
 import { guessRole, ROLES, type StemRole } from '../audio/roles';
 import { textToChordPro } from '../parsers/chordpro';
 import { KEY_OPTIONS } from '../parsers/chords';
@@ -28,11 +29,16 @@ interface PendingStem {
   size: number;
 }
 
+type SplitMode = 'cloud' | 'local' | 'none';
+
 /**
- * Modal de importação e edição de músicas multipista (100% no navegador).
- * - Se o usuário subir 1 único MP3/WAV: separa automaticamente em 4 faixas (com remoção de voz
- *   central via Mid/Side) e busca a letra sincronizada (.lrc) automaticamente no LRCLIB.
- * - Se subir de 2 a 6 stems (ex.: Demucs): importa cada faixa diretamente.
+ * Modal de importação e edição de músicas multipista.
+ * - Se subir 1 único MP3/WAV:
+ *   • Com IA na Nuvem (Demucs htdemucs_6s na Vercel/Replicate): separa em 6 instrumentos reais
+ *     (Voz Guia, Bateria, Baixo, Guitarra, Teclado e Outros) com remoção real da voz.
+ *   • Modo Offline rápido: fallback Mid/Side em 4 faixas sem internet.
+ *   • Busca automática de letra sincronizada (.lrc) via LRCLIB.
+ * - Se subir de 2 a 6 stems já separados: importa diretamente.
  */
 export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalProps) {
   const [title, setTitle] = useState(editingSong?.title ?? '');
@@ -51,8 +57,9 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
     })),
   );
 
-  // Opções automáticas quando o usuário sobe 1 único MP3/WAV
-  const [autoSplit, setAutoSplit] = useState(true);
+  // Verifica se a IA na nuvem (/api/separate) está configurada na Vercel
+  const [cloudAiReady, setCloudAiReady] = useState<boolean | null>(null);
+  const [splitMode, setSplitMode] = useState<SplitMode>('cloud');
   const [startVoiceMuted, setStartVoiceMuted] = useState(editingSong?.defaultVoiceMuted ?? true);
 
   // Estado da busca automática de letras (.lrc)
@@ -65,7 +72,21 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
   const [splitProgress, setSplitProgress] = useState<{ pct: number; label: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    let alive = true;
+    void checkCloudAiAvailable().then((ok) => {
+      if (!alive) return;
+      setCloudAiReady(ok);
+      if (!ok) setSplitMode('local');
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const isSingleNewFile = stems.length === 1 && Boolean(stems[0]?.file) && !editingSong;
+  const singleFileTooLarge =
+    isSingleNewFile && (stems[0]?.file?.size ?? 0) > CLOUD_MAX_BYTES;
 
   const runLyricsLookup = async (searchTitle: string, searchArtist: string) => {
     if (!searchTitle.trim() && !searchArtist.trim()) return;
@@ -107,7 +128,6 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
     const nextStems = [...stems, ...added].slice(0, 6);
     setStems(nextStems);
 
-    // Extrai Artista e Título do nome do primeiro arquivo e já busca a letra .lrc automaticamente!
     if (files[0]) {
       const meta = parseFilenameMeta(files[0].name);
       const nextTitle = title.trim() ? title : meta.title;
@@ -148,8 +168,11 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
       let keepStems: StemMeta[] = [];
       let newStems: NewStem[] = [];
 
-      if (isSingleNewFile && autoSplit && stems[0]?.file) {
-        // Separa o MP3 único em 4 stems sincronizados (Voz Guia, Baixo, Instrumentos sem voz, Percussão)
+      if (isSingleNewFile && splitMode === 'cloud' && stems[0]?.file) {
+        newStems = await separateWithCloudAi(stems[0].file, (pct, label) => {
+          setSplitProgress({ pct, label });
+        });
+      } else if (isSingleNewFile && splitMode === 'local' && stems[0]?.file) {
         const result = await autoSplitSingleTrack(stems[0].file, (pct, label) => {
           setSplitProgress({ pct, label });
         });
@@ -180,7 +203,8 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
           isDemo: editingSong?.isDemo,
           defaultPitch: editingSong?.defaultPitch,
           defaultTempo: editingSong?.defaultTempo,
-          defaultVoiceMuted: isSingleNewFile && autoSplit ? startVoiceMuted : editingSong?.defaultVoiceMuted,
+          defaultVoiceMuted:
+            isSingleNewFile && splitMode !== 'none' ? startVoiceMuted : editingSong?.defaultVoiceMuted,
         },
         newStems,
         keepStems,
@@ -203,9 +227,16 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
     >
       <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-zinc-900 ring-1 ring-zinc-700 sm:rounded-2xl">
         <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-          <h2 className="text-base font-bold text-white">
-            {editingSong ? 'Editar Música' : 'Importar Música (Automático)'}
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-white">
+              {editingSong ? 'Editar Música' : 'Importar Música'}
+            </h2>
+            {cloudAiReady === true && (
+              <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-300 ring-1 ring-emerald-500/40">
+                IA Demucs Ativa
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -223,7 +254,7 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
             </div>
           )}
 
-          {/* Seleção de Áudio (primeiro, para preencher tudo automaticamente!) */}
+          {/* Seleção de Áudio */}
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <label className="text-xs font-semibold text-zinc-300">
@@ -244,7 +275,7 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
 
             {stems.length === 0 ? (
               <p className="rounded-lg border border-dashed border-zinc-700 bg-zinc-950/60 p-4 text-center text-xs text-zinc-400">
-                Selecione <strong className="text-zinc-200">1 MP3 normal</strong> (o app separa automaticamente em 4 faixas, remove a voz central e busca a letra sincronizada) ou selecione <strong className="text-zinc-200">2 a 6 stems</strong> já separados pelo Demucs.
+                Selecione <strong className="text-zinc-200">1 MP3 normal</strong> (até 4,2 MB para separar em 6 instrumentos reais com IA Demucs na nuvem + letra sincronizada automática) ou selecione <strong className="text-zinc-200">2 a 6 stems</strong> já separados.
               </p>
             ) : (
               <div className="space-y-2">
@@ -255,7 +286,7 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
                   >
                     <select
                       value={s.role}
-                      disabled={isSingleNewFile && autoSplit}
+                      disabled={isSingleNewFile && splitMode !== 'none'}
                       onChange={(e) => {
                         const role = e.target.value as StemRole;
                         setStems((prev) => prev.map((it, i) => (i === idx ? { ...it, role } : it)));
@@ -294,33 +325,96 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
 
             {/* Painel de separação automática quando 1 único arquivo é selecionado */}
             {isSingleNewFile && (
-              <div className="mt-2.5 space-y-2 rounded-xl bg-amber-500/10 p-3 ring-1 ring-amber-500/40">
-                <label className="flex cursor-pointer items-start gap-2.5 text-xs text-zinc-100">
-                  <input
-                    type="checkbox"
-                    checked={autoSplit}
-                    onChange={(e) => setAutoSplit(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-amber-500"
-                  />
-                  <span>
-                    <strong className="text-amber-300">
-                      Separar automaticamente em 4 faixas + Remover Voz (Mid/Side)
-                    </strong>
-                    <span className="mt-0.5 block text-[11px] text-zinc-400">
-                      Fragmenta o MP3 em Voz Guia (centro), Baixo/Graves, Instrumentos (sem voz central) e Percussão/Brilho diretamente no seu aparelho.
-                    </span>
-                  </span>
-                </label>
+              <div className="mt-2.5 space-y-2.5 rounded-xl bg-zinc-950 p-3 ring-1 ring-amber-500/40">
+                <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                  Separação de Instrumentos & Voz
+                </div>
 
-                {autoSplit && (
-                  <label className="flex cursor-pointer items-center gap-2.5 pl-6 text-xs text-zinc-200">
+                <div className="space-y-2">
+                  <label
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg p-2 text-xs ring-1 transition ${
+                      splitMode === 'cloud'
+                        ? 'bg-emerald-500/10 text-zinc-100 ring-emerald-500/50'
+                        : 'bg-zinc-900/60 text-zinc-300 ring-zinc-800'
+                    } ${!cloudAiReady ? 'opacity-60' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="splitMode"
+                      value="cloud"
+                      disabled={!cloudAiReady}
+                      checked={splitMode === 'cloud'}
+                      onChange={() => setSplitMode('cloud')}
+                      className="mt-0.5 accent-emerald-500"
+                    />
+                    <span>
+                      <strong className="text-emerald-300">
+                        IA na Nuvem — Demucs htdemucs_6s (Qualidade de Estúdio · 6 Instrumentos)
+                      </strong>
+                      <span className="mt-0.5 block text-[11px] text-zinc-400">
+                        {cloudAiReady === false
+                          ? 'Aguardando configuração do token REPLICATE_API_TOKEN na Vercel.'
+                          : 'Separa de verdade em Voz Guia, Bateria, Baixo, Guitarra/Violão, Teclado/Piano e Outros (~20s em GPU) e remove 100% da voz.'}
+                      </span>
+                      {singleFileTooLarge && splitMode === 'cloud' && (
+                        <span className="mt-1 block text-[11px] font-semibold text-rose-300">
+                          Este arquivo passa de 4,2 MB (limite de upload da Vercel). Use um MP3 128 kbps ou menor.
+                        </span>
+                      )}
+                    </span>
+                  </label>
+
+                  <label
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg p-2 text-xs ring-1 transition ${
+                      splitMode === 'local'
+                        ? 'bg-amber-500/10 text-zinc-100 ring-amber-500/50'
+                        : 'bg-zinc-900/60 text-zinc-400 ring-zinc-800'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="splitMode"
+                      value="local"
+                      checked={splitMode === 'local'}
+                      onChange={() => setSplitMode('local')}
+                      className="mt-0.5 accent-amber-500"
+                    />
+                    <span>
+                      <strong className="text-zinc-200">Filtro Offline Rápido (Mid/Side · 4 faixas)</strong>
+                      <span className="mt-0.5 block text-[11px] text-zinc-500">
+                        Funciona sem internet, porém com redução parcial da voz (não substitui IA).
+                      </span>
+                    </span>
+                  </label>
+
+                  <label
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-lg p-2 text-xs ring-1 transition ${
+                      splitMode === 'none'
+                        ? 'bg-zinc-800 text-white ring-zinc-600'
+                        : 'bg-zinc-900/60 text-zinc-400 ring-zinc-800'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="splitMode"
+                      value="none"
+                      checked={splitMode === 'none'}
+                      onChange={() => setSplitMode('none')}
+                      className="accent-zinc-400"
+                    />
+                    <span>Manter faixa inteira (sem separar)</span>
+                  </label>
+                </div>
+
+                {splitMode !== 'none' && (
+                  <label className="flex cursor-pointer items-center gap-2.5 border-t border-zinc-800 pt-2 text-xs text-zinc-200">
                     <input
                       type="checkbox"
                       checked={startVoiceMuted}
                       onChange={(e) => setStartVoiceMuted(e.target.checked)}
-                      className="h-4 w-4 accent-amber-500"
+                      className="h-4 w-4 accent-emerald-500"
                     />
-                    <span>Já iniciar com a Voz Guia mutada (sem o cantor — você pode ligar no mixer quando quiser)</span>
+                    <span>Já iniciar com a Voz Guia mutada (sem o cantor — ligue no mixer quando quiser)</span>
                   </label>
                 )}
               </div>
@@ -469,16 +563,16 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
             />
           </div>
 
-          {/* Barra de progresso da separação automática */}
+          {/* Barra de progresso da separação */}
           {splitProgress && (
-            <div className="rounded-lg bg-zinc-950 p-3 ring-1 ring-amber-500/40">
-              <div className="flex items-center justify-between text-xs text-amber-300">
+            <div className="rounded-lg bg-zinc-950 p-3 ring-1 ring-emerald-500/40">
+              <div className="flex items-center justify-between text-xs text-emerald-300">
                 <span>{splitProgress.label}</span>
                 <span className="tabular-nums font-bold">{splitProgress.pct}%</span>
               </div>
               <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-zinc-800">
                 <div
-                  className="h-full bg-amber-500 transition-all"
+                  className="h-full bg-emerald-500 transition-all"
                   style={{ width: `${splitProgress.pct}%` }}
                 />
               </div>
@@ -496,16 +590,18 @@ export function ImporterModal({ editingSong, onClose, onSaved }: ImporterModalPr
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || (isSingleNewFile && splitMode === 'cloud' && singleFileTooLarge)}
               className="rounded-lg bg-amber-500 px-5 py-2 text-sm font-bold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
             >
               {saving
                 ? splitProgress
-                  ? 'Separando faixas…'
+                  ? 'Separando com IA…'
                   : 'Salvando offline…'
-                : isSingleNewFile && autoSplit
-                  ? 'Separar e Salvar na Biblioteca'
-                  : 'Salvar na Biblioteca'}
+                : isSingleNewFile && splitMode === 'cloud'
+                  ? 'Separar 6 Instrumentos (IA) e Salvar'
+                  : isSingleNewFile && splitMode === 'local'
+                    ? 'Separar e Salvar na Biblioteca'
+                    : 'Salvar na Biblioteca'}
             </button>
           </div>
         </form>
