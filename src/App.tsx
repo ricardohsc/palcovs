@@ -95,6 +95,7 @@ export default function App() {
       {
         pitch: song.defaultPitch ?? 0,
         tempo: song.defaultTempo ?? 1,
+        voiceMuted: song.defaultVoiceMuted ?? false,
       },
     );
   }, []);

@@ -201,7 +201,11 @@ export class AudioEngine {
 
   // ---------------------------------------------------------------- carga
   /** Decodifica e carrega os stems de uma música no worklet. */
-  async load(songId: string, sources: StemSource[], opts: { pitch?: number; tempo?: number } = {}): Promise<void> {
+  async load(
+    songId: string,
+    sources: StemSource[],
+    opts: { pitch?: number; tempo?: number; voiceMuted?: boolean } = {},
+  ): Promise<void> {
     const token = ++this.loadToken;
     this.cancelCountIn();
     if (this.node) this.post({ type: 'pause' });
@@ -298,7 +302,7 @@ export class AudioEngine {
         role: s.role,
         name: s.name,
         volume: 0.85,
-        muted: false,
+        muted: Boolean(opts.voiceMuted && s.role === 'voz'),
         solo: false,
       }));
       this.setState({ status: 'ready', duration: length / ctx.sampleRate, channels, loadProgress: 1, mono });

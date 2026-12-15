@@ -29,9 +29,10 @@ export interface Song {
   chordPro: string;
   stems: StemMeta[];
   isDemo?: boolean;
-  /** Ajustes salvos por música (tom/velocidade preferidos para o show). */
+  /** Ajustes salvos por música (tom/velocidade/voz guia preferidos para o show). */
   defaultPitch?: number;
   defaultTempo?: number;
+  defaultVoiceMuted?: boolean;
   createdAt: number;
   updatedAt: number;
 }
